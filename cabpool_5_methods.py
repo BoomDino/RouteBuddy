@@ -29,6 +29,7 @@ ORIGIN_NAME = "Bennett University, Greater Noida"
 ORIGIN_LATITUDE = 28.449532
 ORIGIN_LONGITUDE = 77.581288
 FARE_PER_KM = 10
+APPROXIMATE_DISTANCE_SOURCE = "catalog approximation (nearby point)"
 OSRM_ROUTE_URL = os.environ.get(
     "CABPOOL_ROUTER_URL", "https://router.project-osrm.org/route/v1/driving"
 )
@@ -64,12 +65,13 @@ def get_json(url):
 
 
 def load_places():
-    """Read numbered place names from the supplied 1,000-place text list."""
+    """Read numbered places and any precomputed road distances."""
     places = []
     current_section = "Places"
     section_header = re.compile(r"^\s*\d+\.\s+(.+?)\s+\(\d+\s*-\s*\d+\)\s*$")
     subgroup_header = re.compile(r"^--\s*(.+?)\s*--$")
     numbered_place = re.compile(r"^\s*(\d{1,4})\.\s+(.+?)\s*$")
+    road_distance = re.compile(r"(~?)(\d+(?:\.\d+)?) km")
 
     with open(PLACES_FILE, encoding="utf-8") as file:
         for line in file:
@@ -83,9 +85,17 @@ def load_places():
                 continue
             match = numbered_place.match(line)
             if match and 1 <= int(match.group(1)) <= 1000:
+                name, separator, distance = match.group(2).partition(" | ")
+                distance_match = road_distance.fullmatch(distance)
+                if separator and distance != "unverified" and not distance_match:
+                    raise ValueError(f"Invalid catalog distance for place {match.group(1)}")
                 places.append({
                     "number": int(match.group(1)),
-                    "name": match.group(2).strip(),
+                    "name": name,
+                    "distance_km": (
+                        float(distance_match.group(2)) if distance_match else None
+                    ),
+                    "approximate": bool(distance_match and distance_match.group(1)),
                     "section": current_section,
                 })
     if len(places) != 1000:
@@ -166,6 +176,11 @@ class CabPool:
 
     def route_distance(self, place):
         """Return the road distance from Bennett to a catalog place in km."""
+        if place.get("distance_km") is not None:
+            if place.get("approximate"):
+                return place["distance_km"], APPROXIMATE_DISTANCE_SOURCE
+            return place["distance_km"], "catalog (OpenStreetMap route)"
+
         cache_key = place["name"]
         if cache_key in self.distance_cache:
             cached = self.distance_cache[cache_key]
@@ -234,7 +249,8 @@ class CabPool:
         except (URLError, TimeoutError, ValueError, KeyError, OSError, json.JSONDecodeError) as error:
             print(f"Could not calculate the map route ({error}).")
             distance_km, source = self.ask_manual_distance(canonical_name)
-        print(f"Distance from Bennett University to {canonical_name}: {distance_km:.1f} km.")
+        qualifier = "Approximate distance" if place.get("approximate") else "Distance"
+        print(f"{qualifier} from Bennett University to {canonical_name}: {distance_km:.1f} km.")
         return canonical_name, distance_km, source
 
     def resolve_missing_distances(self):
@@ -460,8 +476,8 @@ def main():
     app = CabPool(capacity=4, fare_per_km=FARE_PER_KM)
     app.file_storage("load")
     print("Welcome to CabPool!")
-    print("Road distances: Nominatim geocoding and OSRM routing; "
-          "map data © OpenStreetMap contributors.")
+    print("Road distances from the catalog or map lookup. "
+          "Map data © OpenStreetMap contributors.")
     if app.requests:
         print(f"Loaded {len(app.requests)} saved request(s).")
 
@@ -478,7 +494,8 @@ def main():
                 print("No requests yet.")
             for index, request in enumerate(app.requests, 1):
                 distance = request.get("distance_km")
-                distance_text = f"{distance:6.1f} km" if distance is not None else "distance pending"
+                marker = "~" if request.get("distance_source") == APPROXIMATE_DISTANCE_SOURCE else ""
+                distance_text = f"{marker}{distance:.1f} km" if distance is not None else "distance pending"
                 print(f"{index}. {request['name']:<12} {request['destination']:<24} "
                       f"{distance_text:>15}  {to_str(request['time'])}  "
                       f"+/- {request['flex']} min")
