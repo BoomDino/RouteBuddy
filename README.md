@@ -37,7 +37,6 @@ CabPool was proposed as a way to reduce separate cab bookings and simplify coord
 
 - `cabpool_5_methods.py` — the command-line application
 - `places_within_400_km_of_bennett_university.txt` — the 1,000-place destination list with road distances in kilometres
-- `index.html` — project landing page
 - `requests.csv` and `results.json` — generated at runtime in the current directory
 - `distance_cache.json` — map matches and road distances cached beside the program
 
