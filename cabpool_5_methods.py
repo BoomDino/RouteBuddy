@@ -16,7 +16,6 @@ import os
 import re
 import time
 import unicodedata
-from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -246,7 +245,7 @@ class CabPool:
         canonical_name = place["name"]
         try:
             distance_km, source = self.route_distance(place)
-        except (URLError, TimeoutError, ValueError, KeyError, OSError, json.JSONDecodeError) as error:
+        except (OSError, ValueError, KeyError) as error:
             print(f"Could not calculate the map route ({error}).")
             distance_km, source = self.ask_manual_distance(canonical_name)
         qualifier = "Approximate distance" if place.get("approximate") else "Distance"
@@ -299,15 +298,16 @@ class CabPool:
                 break
             print("  ! Enter a whole number between 0 and 360.")
 
+        name = name.title()
         self.requests.append({
-            "name": name.title(),
+            "name": name,
             "destination": destination,
             "distance_km": distance_km,
             "distance_source": distance_source,
             "time": time,
             "flex": flex,
         })
-        print(f"Request added for {name.title()}.")
+        print(f"Request added for {name}.")
 
     # METHOD 2: Matching Engine (greedy grouping)
     def match_requests(self):
@@ -329,6 +329,10 @@ class CabPool:
                 leftover = []
 
                 for request in pending:
+                    if len(members) >= self.capacity:
+                        leftover.append(request)
+                        continue
+
                     overlaps = []
                     for day_shift in (-24 * 60, 0, 24 * 60):
                         request_low = request["time"] - request["flex"] + day_shift
@@ -338,12 +342,11 @@ class CabPool:
                         if overlap_low <= overlap_high:
                             overlaps.append((overlap_low, overlap_high))
 
-                    if len(members) < self.capacity and overlaps:
-                        new_low, new_high = max(
+                    if overlaps:
+                        low, high = max(
                             overlaps, key=lambda window: window[1] - window[0]
                         )
                         members.append(request)
-                        low, high = new_low, new_high
                     else:
                         leftover.append(request)
                 pending = leftover
@@ -473,7 +476,7 @@ class CabPool:
 
 
 def main():
-    app = CabPool(capacity=4, fare_per_km=FARE_PER_KM)
+    app = CabPool()
     app.file_storage("load")
     print("Welcome to CabPool!")
     print("Road distances from the catalog or map lookup. "
