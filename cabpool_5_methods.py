@@ -28,6 +28,7 @@ ORIGIN_NAME = "Bennett University, Greater Noida"
 ORIGIN_LATITUDE = 28.449532
 ORIGIN_LONGITUDE = 77.581288
 FARE_PER_KM = 10
+MINUTES_PER_DAY = 24 * 60
 APPROXIMATE_DISTANCE_SOURCE = "catalog approximation (nearby point)"
 OSRM_ROUTE_URL = os.environ.get(
     "CABPOOL_ROUTER_URL", "https://router.project-osrm.org/route/v1/driving"
@@ -125,7 +126,7 @@ def to_minutes(text):
 
 def to_str(minutes):
     """Minutes after midnight -> 'HH:MM'."""
-    minutes = int(round(minutes)) % (24 * 60)
+    minutes = int(round(minutes)) % MINUTES_PER_DAY
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
@@ -149,14 +150,22 @@ class CabPool:
         if not query:
             return None
         if query.isdigit():
+            place_number = int(query)
             for place in self.places:
-                if place["number"] == int(query):
+                if place["number"] == place_number:
                     return place
-        exact = [place for place in self.places
-                 if (normalize_place(place["name"]) == query
-                     or normalize_place(place["name"].split(",", 1)[0]) == query)]
-        matches = exact or [place for place in self.places
-                            if query in normalize_place(place["name"])]
+
+        exact_matches = []
+        partial_matches = []
+        for place in self.places:
+            name = place["name"]
+            full_name = normalize_place(name)
+            short_name = normalize_place(name.split(",", 1)[0])
+            if query == full_name or query == short_name:
+                exact_matches.append(place)
+            elif query in full_name:
+                partial_matches.append(place)
+        matches = exact_matches or partial_matches
         if len(matches) == 1:
             return matches[0]
         if not matches or len(matches) > 8:
@@ -312,7 +321,8 @@ class CabPool:
     # METHOD 2: Matching Engine (greedy grouping)
     def match_requests(self):
         """Group students by destination and overlapping time windows."""
-        self.cabs, self.unmatched = [], []
+        self.cabs = []
+        self.unmatched = []
 
         by_destination = {}
         for request in self.requests:
@@ -333,22 +343,27 @@ class CabPool:
                         leftover.append(request)
                         continue
 
-                    overlaps = []
-                    for day_shift in (-24 * 60, 0, 24 * 60):
-                        request_low = request["time"] - request["flex"] + day_shift
-                        request_high = request["time"] + request["flex"] + day_shift
-                        overlap_low = max(low, request_low)
-                        overlap_high = min(high, request_high)
-                        if overlap_low <= overlap_high:
-                            overlaps.append((overlap_low, overlap_high))
+                    request_low = request["time"] - request["flex"]
+                    request_high = request["time"] + request["flex"]
+                    best_window = None
+                    best_length = -1
 
-                    if overlaps:
-                        low, high = max(
-                            overlaps, key=lambda window: window[1] - window[0]
-                        )
-                        members.append(request)
-                    else:
+                    # Check the previous and next day for windows near midnight.
+                    for day_shift in (-MINUTES_PER_DAY, 0, MINUTES_PER_DAY):
+                        overlap_low = max(low, request_low + day_shift)
+                        overlap_high = min(high, request_high + day_shift)
+                        if overlap_low > overlap_high:
+                            continue
+                        overlap_length = overlap_high - overlap_low
+                        if overlap_length > best_length:
+                            best_window = (overlap_low, overlap_high)
+                            best_length = overlap_length
+
+                    if best_window is None:
                         leftover.append(request)
+                    else:
+                        members.append(request)
+                        low, high = best_window
                 pending = leftover
 
                 if len(members) == 1:
@@ -371,10 +386,12 @@ class CabPool:
         total_saved = 0
         for cab in self.cabs:
             passenger_count = len(cab["passengers"])
-            cab["cab_fare"] = cab["distance_km"] * self.fare_per_km
-            cab["per_person"] = cab["cab_fare"] / passenger_count
-            cab["saved_per_person"] = cab["cab_fare"] - cab["per_person"]
-            cab["saved_total"] = cab["cab_fare"] * passenger_count - cab["cab_fare"]
+            cab_fare = cab["distance_km"] * self.fare_per_km
+            per_person = cab_fare / passenger_count
+            cab["cab_fare"] = cab_fare
+            cab["per_person"] = per_person
+            cab["saved_per_person"] = cab_fare - per_person
+            cab["saved_total"] = cab_fare * passenger_count - cab_fare
             total_saved += cab["saved_total"]
         return total_saved
 
@@ -396,11 +413,12 @@ class CabPool:
                         to_str(request["time"]), request["flex"],
                     ])
 
-            results = {
-                "capacity": self.capacity,
-                "fare_per_km": self.fare_per_km,
-                "origin": ORIGIN_NAME,
-                "cabs": [{
+            saved_cabs = []
+            for cab in self.cabs:
+                # Only save groups whose fares have been calculated.
+                if "per_person" not in cab:
+                    continue
+                saved_cabs.append({
                     "destination": cab["destination"],
                     "distance_km": cab["distance_km"],
                     "distance_source": cab["distance_source"],
@@ -409,7 +427,13 @@ class CabPool:
                     "cab_fare": round(cab["cab_fare"], 2),
                     "per_person": round(cab["per_person"], 2),
                     "saved_total": cab["saved_total"],
-                } for cab in self.cabs if "per_person" in cab],
+                })
+
+            results = {
+                "capacity": self.capacity,
+                "fare_per_km": self.fare_per_km,
+                "origin": ORIGIN_NAME,
+                "cabs": saved_cabs,
                 "unmatched": [request["name"] for request in self.unmatched],
             }
             with open(RESULTS_FILE, "w", encoding="utf-8") as file:
