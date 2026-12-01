@@ -9,28 +9,13 @@ CabPool - Station/Airport Cab-Pool Matcher
 Run:  python cabpool_5_methods.py
 """
 
-import json
 import os
-import time
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PLACES_FILE = os.path.join(SCRIPT_DIR, "places_within_400_km_of_bennett_university.txt")
-DISTANCE_CACHE_FILE = os.path.join(SCRIPT_DIR, "distance_cache.json")
 ORIGIN_NAME = "Bennett University, Greater Noida"
-ORIGIN_LATITUDE = 28.449532
-ORIGIN_LONGITUDE = 77.581288
 FARE_PER_KM = 10
 MINUTES_PER_DAY = 24 * 60
-APPROXIMATE_DISTANCE_SOURCE = "catalog approximation (nearby point)"
-OSRM_ROUTE_URL = os.environ.get(
-    "CABPOOL_ROUTER_URL", "https://router.project-osrm.org/route/v1/driving"
-)
-NOMINATIM_URL = os.environ.get(
-    "CABPOOL_GEOCODER_URL", "https://nominatim.openstreetmap.org/search"
-)
-_last_map_request = 0
 
 
 def normalize_place(text):
@@ -38,82 +23,22 @@ def normalize_place(text):
     return text.replace(" ", "").lower()
 
 
-def wait_for_map_service():
-    """Keep requests to the public geocoder/router within their demo limits."""
-    global _last_map_request
-    wait = 1.1 - (time.monotonic() - _last_map_request)
-    if wait > 0:
-        time.sleep(wait)
-    _last_map_request = time.monotonic()
-
-
-def get_json(url):
-    wait_for_map_service()
-    request = Request(url, headers={
-        "User-Agent": "CabPool/1.0 (student cab-pooling project)",
-        "Accept": "application/json",
-    })
-    with urlopen(request, timeout=15) as response:
-        return json.load(response)
-
-
 def load_places():
-    """Read numbered places and any precomputed road distances."""
-    places = []
-    current_section = "Places"
-
+    """Read the catalog into a dictionary keyed by line number."""
+    catalog = {}
     with open(PLACES_FILE, encoding="utf-8") as file:
-        for line in file:
-            line = line.strip()
-            if line.startswith("--") and line.endswith("--"):
-                heading = line[2:-2].strip()
-                if heading.strip("- "):
-                    current_section = heading
-                continue
-
-            number_text, _, details = line.partition(".")
-            if not number_text.isdecimal() or len(number_text) > 4:
-                continue
-            if not details or not details[0].isspace():
-                continue
-            number = int(number_text)
-            if not 1 <= number <= 1000:
-                continue
-
-            details = details.lstrip()
-            # Section headings end in a range such as (1 - 16).
-            title, opening_bracket, last_part = details.rpartition("(")
-            if opening_bracket and last_part.endswith(")"):
-                first, dash, last = last_part[:-1].partition("-")
-                if dash and first.strip().isdecimal() and last.strip().isdecimal():
-                    current_section = title.rstrip()
-                    continue
-
-            name, separator, distance = details.partition(" | ")
-            distance_km = None
-            approximate = False
-            if separator and distance != "unverified":
-                value = distance
-                if value.startswith("~"):
-                    approximate = True
-                    value = value[1:]
-                number_text, space, unit = value.partition(" ")
-                whole, dot, fraction = number_text.partition(".")
-                if (not space or unit != "km" or not whole.isdecimal()
-                        or (dot and not fraction.isdecimal())):
-                    raise ValueError(f"Invalid catalog distance for place {number}")
-                distance_km = float(number_text)
-
-            places.append({
+        for number, line in enumerate(file, start=1):
+            name, distance = line.strip().split(" | ")
+            distance_km = float(distance.split()[0])
+            catalog[number] = {
                 "number": number,
                 "name": name,
                 "distance_km": distance_km,
-                "approximate": approximate,
-                "section": current_section,
-            })
-    if len(places) != 1000:
-        raise ValueError(f"Expected 1,000 places in {PLACES_FILE}, found {len(places)}")
-    return places
+            }
+
+    if len(catalog) != 1000:
+        raise ValueError(f"Expected 1,000 places in {PLACES_FILE}, found {len(catalog)}")
+    return catalog
 
 
 def to_minutes(text):
@@ -147,15 +72,7 @@ class CabPool:
         self.requests = []
         self.cabs = []
         self.unmatched = []
-        self.places = load_places()
-        self.catalog = {}
-        for place in self.places:
-            self.catalog[place["number"]] = place
-        try:
-            with open(DISTANCE_CACHE_FILE, encoding="utf-8") as file:
-                self.distance_cache = json.load(file)
-        except (OSError, json.JSONDecodeError):
-            self.distance_cache = {}
+        self.catalog = load_places()
 
     def choose_catalog_place(self, destination):
         """Return the selected catalog place, or None when it is not listed."""
@@ -194,70 +111,8 @@ class CabPool:
                 return matches[int(choice) - 1]
             print("  ! Choose one of the listed numbers or press Enter.")
 
-    def route_distance(self, place):
-        """Return the road distance from Bennett to a catalog place in km."""
-        if place.get("distance_km") is not None:
-            if place.get("approximate"):
-                return place["distance_km"], APPROXIMATE_DISTANCE_SOURCE
-            return place["distance_km"], "catalog (OpenStreetMap route)"
-
-        cache_key = place["name"]
-        if cache_key in self.distance_cache:
-            cached = self.distance_cache[cache_key]
-            print(f"  Map location: {cached.get('map_match', place['name'])}")
-            return cached["distance_km"], "OpenStreetMap route (cached)"
-
-        search_url = NOMINATIM_URL + "?" + urlencode({
-            "q": place["name"] + ", India",
-            "format": "jsonv2",
-            "limit": 1,
-        })
-        matches = get_json(search_url)
-        if not matches:
-            raise ValueError("the place could not be found on the map")
-
-        latitude = float(matches[0]["lat"])
-        longitude = float(matches[0]["lon"])
-        route_url = (
-            f"{OSRM_ROUTE_URL}/{ORIGIN_LONGITUDE},{ORIGIN_LATITUDE};"
-            f"{longitude},{latitude}?overview=false"
-        )
-        route_result = get_json(route_url)
-        if route_result.get("code") != "Ok" or not route_result.get("routes"):
-            raise ValueError("no driving route was returned")
-
-        distance_km = round(route_result["routes"][0]["distance"] / 1000, 1)
-        self.distance_cache[cache_key] = {
-            "distance_km": distance_km,
-            "latitude": latitude,
-            "longitude": longitude,
-            "map_match": matches[0].get("display_name", place["name"]),
-        }
-        try:
-            with open(DISTANCE_CACHE_FILE, "w", encoding="utf-8") as file:
-                json.dump(self.distance_cache, file, indent=2, ensure_ascii=False)
-        except OSError:
-            print("  Could not save the map cache; the distance is still available.")
-        print(f"  Map location: {self.distance_cache[cache_key]['map_match']}")
-        return distance_km, "OpenStreetMap route"
-
-    @staticmethod
-    def ask_manual_distance(destination):
-        """Ask for the road distance when the place is not in the supplied list."""
-        while True:
-            value = input(
-                f"Road distance from {ORIGIN_NAME} to {destination} in km: "
-            ).strip()
-            try:
-                distance = float(value)
-            except ValueError:
-                distance = -1
-            if distance >= 0:
-                return round(distance, 1), "manually entered"
-            print("  ! Enter a non-negative distance in kilometres.")
-
     def resolve_destination(self, destination):
-        """Use routed distance for catalog places and manual distance otherwise."""
+        """Find the destination in this session or the offline catalog."""
         query = normalize_place(destination)
         for request in self.requests:
             same_name = query == normalize_place(request["destination"])
@@ -267,21 +122,13 @@ class CabPool:
 
         place = self.choose_catalog_place(destination)
         if place is None:
-            print("Place not found in the supplied list; use its road distance manually.")
-            distance_km, source = self.ask_manual_distance(destination)
-            return destination, distance_km, source
+            return None
 
-        canonical_name = place["name"]
-        try:
-            distance_km, source = self.route_distance(place)
-        except (OSError, ValueError, KeyError) as error:
-            print(f"Could not calculate the map route ({error}).")
-            distance_km, source = self.ask_manual_distance(canonical_name)
-        qualifier = "Distance"
-        if place.get("approximate"):
-            qualifier = "Approximate distance"
-        print(f"{qualifier} from Bennett University to {canonical_name}: {distance_km:.1f} km.")
-        return canonical_name, distance_km, source
+        source = "catalog (OpenStreetMap route)"
+        name = place["name"]
+        distance = place["distance_km"]
+        print(f"Distance from {ORIGIN_NAME} to {name}: {distance:.1f} km.")
+        return name, distance, source
 
     # METHOD 1: Input and Validation
     def take_input(self):
@@ -295,14 +142,12 @@ class CabPool:
             print("  ! Enter a valid name (letters only).")
 
         while True:
-            destination_input = " ".join(input("Destination: ").split())
-            if len(destination_input) >= 2:
+            destination_input = input("Destination (catalog name or number): ").strip()
+            result = self.resolve_destination(destination_input)
+            if result is not None:
+                destination, distance_km, distance_source = result
                 break
-            if destination_input.isdecimal() and int(destination_input) > 0:
-                break
-            print("  ! Enter a valid destination.")
-
-        destination, distance_km, distance_source = self.resolve_destination(destination_input)
+            print("  ! Place not found. Enter a destination from the catalog.")
 
         while True:
             time = to_minutes(input("Preferred departure time (24-hour HH:MM): "))
@@ -451,7 +296,7 @@ class CabPool:
 def main():
     app = CabPool()
     print("Welcome to CabPool!")
-    print("Road distances from the catalog or map lookup. "
+    print("Road distances from the offline catalog. "
           "Map data © OpenStreetMap contributors.")
 
     while True:
@@ -471,8 +316,6 @@ def main():
                 distance_text = "distance pending"
                 if distance is not None:
                     distance_text = f"{distance:.1f} km"
-                    if request.get("distance_source") == APPROXIMATE_DISTANCE_SOURCE:
-                        distance_text = "~" + distance_text
                 print(f"{index}. {request['name']:<12} {request['destination']:<24} "
                       f"{distance_text:>15}  {to_str(request['time'])}  "
                       f"+/- {request['flex']} min")
