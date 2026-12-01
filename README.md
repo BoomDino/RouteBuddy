@@ -1,11 +1,13 @@
 # CabPool
 
-CabPool is a command-line prototype that groups hostel students travelling to the same destination around the same time. It uses overlapping time-flexibility windows, road distances from Bennett University, and a Rs. 10/km fare to estimate each passenger's share.
+[Project landing page](https://boomdino.github.io/RouteBuddy/)
+
+CabPool is a command-line prototype that groups hostel students travelling to the same destination at the same departure time. It uses offline road distances from Bennett University and a ₹10/km fare to estimate each passenger's share.
 
 ## Features
 
-- Collects and validates names, destinations, departure times, and flexibility windows up to 360 minutes.
-- Groups compatible requests by destination, with a default capacity of four passengers.
+- Collects and validates names, destinations, and departure times.
+- Groups requests by destination and exact departure time, with up to four passengers per cab.
 - Uses bundled road-distance estimates from Bennett University for all 1,000 catalog destinations.
 - Calculates each passenger's share at Rs. 10/km and estimated savings against solo rides.
 - Keeps ride requests and matching results in memory for the current session.
@@ -17,10 +19,12 @@ Python 3.8 or newer. The project uses only the Python standard library.
 ## Run
 
 ```bash
-python cabpool_5_methods.py
+python3 cabpool_5_methods.py
 ```
 
-Choose **1. Add ride request** to enter requests, then **3. Match and show results** to form cab groups. Enter a departure time in 24-hour `HH:MM` format, such as `08:30` or `18:45`. Time windows can cross midnight.
+On Windows, use `py -3 cabpool_5_methods.py`.
+
+Choose **1. Add ride request** to enter requests, then **3. Match and show results** to form cab groups. Use **2. View requests** to review this session and **0. Exit** to close the program. Enter a departure time in 24-hour `HH:MM` format, such as `08:30` or `18:45`.
 
 CabPool removes spaces and lowercases destination names for lookup. It first checks ride requests from the current session and reuses the destination and distance if it finds a match. Otherwise, it searches the 1,000-place catalog. You can also enter a catalog number. If the destination is outside the catalog, CabPool asks you to choose a listed place. Each run starts with an empty request list.
 
@@ -28,14 +32,15 @@ The origin is Bennett University, Greater Noida. Fares are calculated as `distan
 
 ## How matching works
 
-Requests are grouped by destination and sorted by preferred departure time. The matcher starts with the earliest request, then adds requests whose time windows overlap the group's common window until the cab is full or no compatible request remains. The suggested departure is the midpoint of the final shared window. Requests that cannot be grouped are listed as unmatched.
+Requests with the same destination and departure time are grouped together. Each cab holds up to four passengers. Anyone left without another passenger at that destination and time is listed as unmatched.
 
 ## Project context
 
-CabPool was proposed as a way to reduce separate cab bookings and simplify coordination before semester breaks. The prototype focuses on request validation, greedy matching, fare calculation, local file storage, and readable results.
+CabPool was proposed as a way to reduce separate cab bookings and simplify coordination before semester breaks. The prototype focuses on request validation, exact-time matching, fare calculation, and readable results.
 
 ## Files
 
+- `index.html` — GitHub Pages landing page
 - `cabpool_5_methods.py` — the command-line application
 - `places_within_400_km_of_bennett_university.txt` — the 1,000-place destination list with road distances in kilometres
 
