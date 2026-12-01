@@ -1,26 +1,20 @@
 """
-CabPool - Station/Airport Cab-Pool Matcher (divided into 5 methods)
+CabPool - Station/Airport Cab-Pool Matcher
 
   1. take_input()         - Input and Validation
   2. match_requests()     - Matching Engine (greedy grouping)
   3. calculate_fares()    - Fare Calculator
-  4. file_storage(mode)   - File Storage (CSV for requests, JSON for results)
-  5. display_results()    - Output Display
+  4. display_results()    - Output Display
 
 Run:  python cabpool_5_methods.py
 """
 
-import csv
 import json
 import os
-import re
 import time
-import unicodedata
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-REQUESTS_FILE = "requests.csv"
-RESULTS_FILE = "results.json"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PLACES_FILE = os.path.join(SCRIPT_DIR, "places_within_400_km_of_bennett_university.txt")
 DISTANCE_CACHE_FILE = os.path.join(SCRIPT_DIR, "distance_cache.json")
@@ -40,9 +34,8 @@ _last_map_request = 0
 
 
 def normalize_place(text):
-    """Normalize place names for case- and punctuation-insensitive matching."""
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    return re.sub(r"[^a-z0-9]+", "", ascii_text.lower())
+    """Remove spaces and lowercase the place name."""
+    return text.replace(" ", "").lower()
 
 
 def wait_for_map_service():
@@ -68,60 +61,77 @@ def load_places():
     """Read numbered places and any precomputed road distances."""
     places = []
     current_section = "Places"
-    section_header = re.compile(r"^\s*\d+\.\s+(.+?)\s+\(\d+\s*-\s*\d+\)\s*$")
-    subgroup_header = re.compile(r"^--\s*(.+?)\s*--$")
-    numbered_place = re.compile(r"^\s*(\d{1,4})\.\s+(.+?)\s*$")
-    road_distance = re.compile(r"(~?)(\d+(?:\.\d+)?) km")
 
     with open(PLACES_FILE, encoding="utf-8") as file:
         for line in file:
-            match = section_header.match(line)
-            if match:
-                current_section = match.group(1)
+            line = line.strip()
+            if line.startswith("--") and line.endswith("--"):
+                heading = line[2:-2].strip()
+                if heading.strip("- "):
+                    current_section = heading
                 continue
-            match = subgroup_header.match(line.strip())
-            if match and set(match.group(1).replace(" ", "")) != {"-"}:
-                current_section = match.group(1)
+
+            number_text, _, details = line.partition(".")
+            if not number_text.isdecimal() or len(number_text) > 4:
                 continue
-            match = numbered_place.match(line)
-            if match and 1 <= int(match.group(1)) <= 1000:
-                name, separator, distance = match.group(2).partition(" | ")
-                distance_match = road_distance.fullmatch(distance)
-                if separator and distance != "unverified" and not distance_match:
-                    raise ValueError(f"Invalid catalog distance for place {match.group(1)}")
-                places.append({
-                    "number": int(match.group(1)),
-                    "name": name,
-                    "distance_km": (
-                        float(distance_match.group(2)) if distance_match else None
-                    ),
-                    "approximate": bool(distance_match and distance_match.group(1)),
-                    "section": current_section,
-                })
+            if not details or not details[0].isspace():
+                continue
+            number = int(number_text)
+            if not 1 <= number <= 1000:
+                continue
+
+            details = details.lstrip()
+            # Section headings end in a range such as (1 - 16).
+            title, opening_bracket, last_part = details.rpartition("(")
+            if opening_bracket and last_part.endswith(")"):
+                first, dash, last = last_part[:-1].partition("-")
+                if dash and first.strip().isdecimal() and last.strip().isdecimal():
+                    current_section = title.rstrip()
+                    continue
+
+            name, separator, distance = details.partition(" | ")
+            distance_km = None
+            approximate = False
+            if separator and distance != "unverified":
+                value = distance
+                if value.startswith("~"):
+                    approximate = True
+                    value = value[1:]
+                number_text, space, unit = value.partition(" ")
+                whole, dot, fraction = number_text.partition(".")
+                if (not space or unit != "km" or not whole.isdecimal()
+                        or (dot and not fraction.isdecimal())):
+                    raise ValueError(f"Invalid catalog distance for place {number}")
+                distance_km = float(number_text)
+
+            places.append({
+                "number": number,
+                "name": name,
+                "distance_km": distance_km,
+                "approximate": approximate,
+                "section": current_section,
+            })
     if len(places) != 1000:
         raise ValueError(f"Expected 1,000 places in {PLACES_FILE}, found {len(places)}")
     return places
 
 
 def to_minutes(text):
-    """'18:30' or '6:30 PM' -> minutes after midnight, or None if invalid."""
-    text = text.strip().upper()
-    suffix = text[-2:] if text[-2:] in ("AM", "PM") else None
-    if suffix:
-        text = text[:-2].strip()
-    parts = text.split(":")
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+    """Convert a 24-hour HH:MM time to minutes after midnight."""
+    text = text.strip()
+    if len(text) != 5 or text[2] != ":":
         return None
-    hour, minute = int(parts[0]), int(parts[1])
-    if minute > 59:
+
+    hours = text[:2]
+    minutes = text[3:]
+    if not hours.isdecimal() or not minutes.isdecimal():
         return None
-    if suffix:
-        if not 1 <= hour <= 12:
-            return None
-        hour = hour % 12 + (12 if suffix == "PM" else 0)
-    elif hour > 23:
+
+    hours = int(hours)
+    minutes = int(minutes)
+    if hours > 23 or minutes > 59:
         return None
-    return hour * 60 + minute
+    return hours * 60 + minutes
 
 
 def to_str(minutes):
@@ -138,6 +148,9 @@ class CabPool:
         self.cabs = []
         self.unmatched = []
         self.places = load_places()
+        self.catalog = {}
+        for place in self.places:
+            self.catalog[place["number"]] = place
         try:
             with open(DISTANCE_CACHE_FILE, encoding="utf-8") as file:
                 self.distance_cache = json.load(file)
@@ -149,15 +162,14 @@ class CabPool:
         query = normalize_place(destination)
         if not query:
             return None
-        if query.isdigit():
+        if query.isdecimal():
             place_number = int(query)
-            for place in self.places:
-                if place["number"] == place_number:
-                    return place
+            if place_number in self.catalog:
+                return self.catalog[place_number]
 
         exact_matches = []
         partial_matches = []
-        for place in self.places:
+        for place in self.catalog.values():
             name = place["name"]
             full_name = normalize_place(name)
             short_name = normalize_place(name.split(",", 1)[0])
@@ -178,7 +190,7 @@ class CabPool:
             choice = input("Choose a place number, or press Enter if none match: ").strip()
             if not choice:
                 return None
-            if choice.isdigit() and 1 <= int(choice) <= len(matches):
+            if choice.isdecimal() and 1 <= int(choice) <= len(matches):
                 return matches[int(choice) - 1]
             print("  ! Choose one of the listed numbers or press Enter.")
 
@@ -238,18 +250,26 @@ class CabPool:
             ).strip()
             try:
                 distance = float(value)
-                if distance >= 0:
-                    return round(distance, 1), "manually entered"
             except ValueError:
-                pass
+                distance = -1
+            if distance >= 0:
+                return round(distance, 1), "manually entered"
             print("  ! Enter a non-negative distance in kilometres.")
 
     def resolve_destination(self, destination):
         """Use routed distance for catalog places and manual distance otherwise."""
+        query = normalize_place(destination)
+        for request in self.requests:
+            same_name = query == normalize_place(request["destination"])
+            same_input = query == request.get("destination_input")
+            if same_name or same_input:
+                return request["destination"], request["distance_km"], request["distance_source"]
+
         place = self.choose_catalog_place(destination)
         if place is None:
             print("Place not found in the supplied list; use its road distance manually.")
-            return destination, *self.ask_manual_distance(destination)
+            distance_km, source = self.ask_manual_distance(destination)
+            return destination, distance_km, source
 
         canonical_name = place["name"]
         try:
@@ -257,20 +277,11 @@ class CabPool:
         except (OSError, ValueError, KeyError) as error:
             print(f"Could not calculate the map route ({error}).")
             distance_km, source = self.ask_manual_distance(canonical_name)
-        qualifier = "Approximate distance" if place.get("approximate") else "Distance"
+        qualifier = "Distance"
+        if place.get("approximate"):
+            qualifier = "Approximate distance"
         print(f"{qualifier} from Bennett University to {canonical_name}: {distance_km:.1f} km.")
         return canonical_name, distance_km, source
-
-    def resolve_missing_distances(self):
-        """Resolve older saved requests that do not yet have a distance."""
-        changed = False
-        for request in self.requests:
-            if request.get("distance_km") is None:
-                (request["destination"], request["distance_km"],
-                 request["distance_source"]) = self.resolve_destination(request["destination"])
-                changed = True
-        if changed:
-            self.file_storage("save")
 
     # METHOD 1: Input and Validation
     def take_input(self):
@@ -285,32 +296,33 @@ class CabPool:
 
         while True:
             destination_input = " ".join(input("Destination: ").split())
-            if (len(destination_input) >= 2
-                    or (destination_input.isdigit()
-                        and 1 <= int(destination_input) <= 1000)):
+            if len(destination_input) >= 2:
+                break
+            if destination_input.isdecimal() and int(destination_input) > 0:
                 break
             print("  ! Enter a valid destination.")
 
         destination, distance_km, distance_source = self.resolve_destination(destination_input)
 
         while True:
-            time = to_minutes(input("Preferred departure time "
-                                    "(HH:MM or H:MM AM/PM): "))
+            time = to_minutes(input("Preferred departure time (24-hour HH:MM): "))
             if time is not None:
                 break
             print("  ! Invalid time format.")
 
         while True:
-            flex = input("Time flexibility in minutes (0-360): ").strip()
-            if flex.isdigit() and 0 <= int(flex) <= 360:
-                flex = int(flex)
-                break
+            answer = input("Time flexibility in minutes (0-360): ").strip()
+            if answer.isdecimal():
+                flex = int(answer)
+                if flex <= 360:
+                    break
             print("  ! Enter a whole number between 0 and 360.")
 
         name = name.title()
         self.requests.append({
             "name": name,
             "destination": destination,
+            "destination_input": normalize_place(destination_input),
             "distance_km": distance_km,
             "distance_source": distance_source,
             "time": time,
@@ -326,10 +338,13 @@ class CabPool:
 
         by_destination = {}
         for request in self.requests:
-            by_destination.setdefault(request["destination"].lower(), []).append(request)
+            destination = normalize_place(request["destination"])
+            if destination not in by_destination:
+                by_destination[destination] = []
+            by_destination[destination].append(request)
 
-        for key in sorted(by_destination):
-            pending = sorted(by_destination[key], key=lambda request: request["time"])
+        for destination in sorted(by_destination):
+            pending = sorted(by_destination[destination], key=lambda request: request["time"])
 
             while pending:
                 anchor = pending.pop(0)
@@ -348,7 +363,7 @@ class CabPool:
                     best_window = None
                     best_length = -1
 
-                    # Check the previous and next day for windows near midnight.
+                    # Shifting by a day lets 11:50 PM match with 12:10 AM.
                     for day_shift in (-MINUTES_PER_DAY, 0, MINUTES_PER_DAY):
                         overlap_low = max(low, request_low + day_shift)
                         overlap_high = min(high, request_high + day_shift)
@@ -391,78 +406,12 @@ class CabPool:
             cab["cab_fare"] = cab_fare
             cab["per_person"] = per_person
             cab["saved_per_person"] = cab_fare - per_person
-            cab["saved_total"] = cab_fare * passenger_count - cab_fare
+            solo_total = cab_fare * passenger_count
+            cab["saved_total"] = solo_total - cab_fare
             total_saved += cab["saved_total"]
         return total_saved
 
-    # METHOD 4: File Storage
-    def file_storage(self, mode):
-        """Save requests/results, or load requests from CSV."""
-        if mode == "save":
-            with open(REQUESTS_FILE, "w", newline="", encoding="utf-8") as file:
-                writer = csv.writer(file)
-                writer.writerow([
-                    "name", "destination", "distance_km", "distance_source",
-                    "time", "flexibility",
-                ])
-                for request in self.requests:
-                    writer.writerow([
-                        request["name"], request["destination"],
-                        request.get("distance_km", ""),
-                        request.get("distance_source", ""),
-                        to_str(request["time"]), request["flex"],
-                    ])
-
-            saved_cabs = []
-            for cab in self.cabs:
-                # Only save groups whose fares have been calculated.
-                if "per_person" not in cab:
-                    continue
-                saved_cabs.append({
-                    "destination": cab["destination"],
-                    "distance_km": cab["distance_km"],
-                    "distance_source": cab["distance_source"],
-                    "departure": to_str(cab["departure"]),
-                    "passengers": [passenger["name"] for passenger in cab["passengers"]],
-                    "cab_fare": round(cab["cab_fare"], 2),
-                    "per_person": round(cab["per_person"], 2),
-                    "saved_total": cab["saved_total"],
-                })
-
-            results = {
-                "capacity": self.capacity,
-                "fare_per_km": self.fare_per_km,
-                "origin": ORIGIN_NAME,
-                "cabs": saved_cabs,
-                "unmatched": [request["name"] for request in self.unmatched],
-            }
-            with open(RESULTS_FILE, "w", encoding="utf-8") as file:
-                json.dump(results, file, indent=2)
-
-        elif mode == "load":
-            self.requests = []
-            if not os.path.exists(REQUESTS_FILE):
-                return
-            with open(REQUESTS_FILE, newline="", encoding="utf-8") as file:
-                for row in csv.DictReader(file):
-                    time = to_minutes(row["time"])
-                    if time is None or not row["flexibility"].isdigit():
-                        print(f"Skipping invalid row: {row}")
-                        continue
-                    distance_text = row.get("distance_km") or ""
-                    self.requests.append({
-                        "name": row["name"],
-                        "destination": row["destination"],
-                        "distance_km": (
-                            float(distance_text)
-                            if distance_text.strip() else None
-                        ),
-                        "distance_source": row.get("distance_source", "") or "unknown",
-                        "time": time,
-                        "flex": int(row["flexibility"]),
-                    })
-
-    # METHOD 5: Output Display
+    # METHOD 4: Output Display
     def display_results(self):
         """Print every cab, unmatched students, and total savings."""
         print("\n" + "=" * 58)
@@ -501,28 +450,29 @@ class CabPool:
 
 def main():
     app = CabPool()
-    app.file_storage("load")
     print("Welcome to CabPool!")
     print("Road distances from the catalog or map lookup. "
           "Map data © OpenStreetMap contributors.")
-    if app.requests:
-        print(f"Loaded {len(app.requests)} saved request(s).")
 
     while True:
-        print("\n1. Add ride request\n2. View requests\n"
-              "3. Match and show results\n0. Exit")
+        print("\n1. Add ride request")
+        print("2. View requests")
+        print("3. Match and show results")
+        print("0. Exit")
         choice = input("Choose: ").strip()
 
         if choice == "1":
             app.take_input()
-            app.file_storage("save")
         elif choice == "2":
             if not app.requests:
                 print("No requests yet.")
             for index, request in enumerate(app.requests, 1):
                 distance = request.get("distance_km")
-                marker = "~" if request.get("distance_source") == APPROXIMATE_DISTANCE_SOURCE else ""
-                distance_text = f"{marker}{distance:.1f} km" if distance is not None else "distance pending"
+                distance_text = "distance pending"
+                if distance is not None:
+                    distance_text = f"{distance:.1f} km"
+                    if request.get("distance_source") == APPROXIMATE_DISTANCE_SOURCE:
+                        distance_text = "~" + distance_text
                 print(f"{index}. {request['name']:<12} {request['destination']:<24} "
                       f"{distance_text:>15}  {to_str(request['time'])}  "
                       f"+/- {request['flex']} min")
@@ -530,10 +480,8 @@ def main():
             if not app.requests:
                 print("No requests to match.")
                 continue
-            app.resolve_missing_distances()
             app.match_requests()
             app.calculate_fares()
-            app.file_storage("save")
             app.display_results()
         elif choice == "0":
             print("Goodbye!")
