@@ -4,13 +4,76 @@ CabPool - Station/Airport Cab-Pool Matcher
 Run:  python cabpool_5_methods.py
 """
 
+import csv
+import math
 import os
+import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PLACES_FILE = os.path.join(SCRIPT_DIR, "places_within_400_km_of_bennett_university.txt")
+REQUESTS_FILE = os.path.join(SCRIPT_DIR, "requests.csv")
 ORIGIN_NAME = "Bennett University, Greater Noida"
 FARE_PER_KM = 10
 CAB_CAPACITY = 4
+
+
+def load_requests():
+    """Restore requests, accepting the older CSV format without input aliases."""
+    requests = []
+    try:
+        file = open(REQUESTS_FILE, newline="", encoding="utf-8")
+    except FileNotFoundError:
+        return requests
+    with file:
+        reader = csv.DictReader(file, strict=True)
+        required = {"name", "destination", "distance_km", "time"}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError("Saved requests are missing required CSV columns.")
+        for row in reader:
+            try:
+                name = row["name"].strip()
+                destination = row["destination"].strip()
+                distance = float(row["distance_km"])
+                time = to_minutes(row["time"])
+                if not name or not destination or time is None:
+                    raise ValueError("missing name, destination, or valid time")
+                if not math.isfinite(distance) or distance < 0:
+                    raise ValueError("invalid distance")
+                requests.append({
+                    "name": name,
+                    "destination": destination,
+                    "destination_input": normalize_place(
+                        row.get("destination_input") or destination),
+                    "distance_km": distance,
+                    "time": time,
+                })
+            except (ValueError, TypeError, AttributeError) as error:
+                raise ValueError(f"Invalid saved request at CSV line {reader.line_num}.") from error
+    return requests
+
+
+def save_requests(requests):
+    """Replace the CSV atomically so failed writes retain the previous file."""
+    fields = ["name", "destination", "destination_input", "distance_km", "time"]
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", newline="", encoding="utf-8", dir=SCRIPT_DIR,
+            prefix=".requests-", suffix=".tmp", delete=False,
+        ) as file:
+            temporary_path = file.name
+            writer = csv.DictWriter(file, fieldnames=fields)
+            writer.writeheader()
+            for request in requests:
+                row = {field: request.get(field, "") for field in fields}
+                row["time"] = to_str(request["time"])
+                writer.writerow(row)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary_path, REQUESTS_FILE)
+    finally:
+        if temporary_path is not None and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def normalize_place(text):
@@ -139,14 +202,20 @@ def take_input(requests, catalog):
         print("  ! Invalid time format.")
 
     name = name.title()
-    requests.append({
+    request = {
         "name": name,
         "destination": destination,
         "destination_input": normalize_place(destination_input),
         "distance_km": distance_km,
         "time": time,
-    })
-    print(f"Request added for {name}.")
+    }
+    try:
+        save_requests(requests + [request])
+    except OSError as error:
+        print(f"  ! Request not added: could not save requests ({error}).")
+        return
+    requests.append(request)
+    print(f"Request added and saved for {name}.")
 
 
 def match_requests(requests):
@@ -230,8 +299,14 @@ def display_results(cabs, unmatched, total_saved):
 
 def main():
     catalog = load_places()
-    requests = []
+    try:
+        requests = load_requests()
+    except (OSError, ValueError, csv.Error) as error:
+        print(f"Cannot load saved requests: {error}")
+        print(f"Check {REQUESTS_FILE} before restarting. The saved file was not changed.")
+        return
     print("Welcome to CabPool!")
+    print(f"Loaded {len(requests)} saved request(s).")
     print("Road distances from the offline catalog. "
           "Map data © OpenStreetMap contributors.")
 

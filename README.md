@@ -2,6 +2,8 @@
 
 CabPool is an offline Python terminal app for sharing cabs from Bennett University. It groups riders who choose the same destination and departure time, then splits the fare evenly.
 
+See the [project documentation](DOCUMENTATION.md) for architecture diagrams, workflow flowcharts, the data model, algorithm details, and verification scenarios.
+
 ## Run
 
 Install Python 3.8 or newer and open a terminal in the project folder. On macOS or Linux, run:
@@ -18,11 +20,11 @@ On Windows, run `py -3 cabpool_5_methods.py`.
 2. **View requests.** Review the rides entered so far.
 3. **Match and show results.** See cab groups, fares, and unmatched riders.
 
-Choose **0** to exit. Each run starts with an empty request list.
+Choose **0** to exit. Requests are saved automatically to `requests.csv` beside the script after each successful addition and restored on the next run. Closing the terminal does not erase saved entries.
 
 ## Matching and fares
 
-CabPool ignores spaces and letter case when looking up a destination. It checks destinations already entered this session before searching the bundled 1,000-place list.
+CabPool ignores spaces and letter case when looking up a destination. It checks destinations already entered saved or newly entered requests before searching the bundled 1,000-place list.
 
 Riders going to the same destination at the exact same time can share a cab, with up to four passengers per cab. For example, two riders going to Noida at `08:30` can share, while a rider leaving at `08:31` needs a match at that time.
 
@@ -42,3 +44,11 @@ Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright
 ## License
 
 No license has been specified yet.
+
+## Saved requests
+
+The app loads `requests.csv` at startup and saves each new request before confirming it. This local file is ignored by Git. Older CSV files are supported; legacy flexibility and distance-source columns are ignored because matching still uses exact departure times.
+
+Writes replace the file atomically. If saving fails, the new request is not added. If the saved file is unreadable or malformed, startup stops without overwriting it; correct the file or move it aside before restarting. To start fresh, close the program and rename or remove `requests.csv`. Run only one instance at a time, as concurrent writers are not coordinated. Requests have no date or automatic expiry, so retained entries continue to participate in matching.
+
+Run the persistence checks with `python3 -m unittest discover -s tests -v`.
