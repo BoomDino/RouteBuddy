@@ -1,7 +1,5 @@
 # CabPool
 
-[Project landing page](https://boomdino.github.io/RouteBuddy/)
-
 CabPool is a command-line prototype that groups hostel students travelling to the same destination at the same departure time. It uses offline road distances from Bennett University and a ₹10/km fare to estimate each passenger's share.
 
 ## Features
@@ -40,7 +38,6 @@ CabPool was proposed as a way to reduce separate cab bookings and simplify coord
 
 ## Files
 
-- `index.html` — GitHub Pages landing page
 - `cabpool_5_methods.py` — the command-line application
 - `places_within_400_km_of_bennett_university.txt` — the 1,000-place destination list with road distances in kilometres
 
